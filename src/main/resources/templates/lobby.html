@@ -78,14 +78,15 @@
         </ul>
     </div>
 
-    <!-- ===== 房主直接开始按钮 ===== -->
-    <!-- 房主判断：当前玩家非空、房间玩家列表非空、且当前玩家ID等于列表中第一个玩家（房主）的ID -->
-    <div th:if="${player != null and !room.players.isEmpty() and player.id == room.players.get(0).id}">
+    <!-- ===== 房主直接开始按钮（支持原房主离开后动态切换新房主） ===== -->
+    <div id="hostStartArea" th:style="${(player != null and !room.players.isEmpty() and player.id == room.players.get(0).id) ? '' : 'display:none'}">
         <button class="start-btn" onclick="forceStart()">直接开始</button>
         <div id="startError" class="error-msg"></div>
     </div>
 
-    <a th:href="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" class="back-link">返回首页</a>
+    <form th:action="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" method="post" style="display:inline;">
+        <button type="submit" class="back-link" style="border:none; cursor:pointer; font-size:16px;">返回首页</button>
+    </form>
 
     <!-- ===== 聊天区域 ===== -->
     <div class="chat-box">
@@ -105,18 +106,40 @@
     var roomId = /*[[${roomId}]]*/ '';
     var playerId = /*[[${playerId}]]*/ '';
 
-    // ===== 复制房间ID（使用 Clipboard API） =====
+    // ===== 复制房间ID（优先 Clipboard API，非 HTTPS 局域网自动降级到 execCommand） =====
+    function showCopySuccess() {
+        var hint = document.getElementById('copyHint');
+        if (!hint) return;
+        hint.textContent = '✓ 已复制！';
+        hint.style.display = 'inline';
+        hint.style.color = 'green';
+        setTimeout(function() { hint.style.display = 'none'; }, 2000);
+    }
+
+    function fallbackCopy(text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        document.body.removeChild(ta);
+        if (ok) showCopySuccess();
+        else alert("复制失败，请手动复制。");
+    }
+
     document.getElementById('copyBtn').addEventListener('click', function() {
         var roomIdText = document.getElementById('roomIdText').textContent;
-        navigator.clipboard.writeText(roomIdText).then(function() {
-            var hint = document.getElementById('copyHint');
-            hint.textContent = '✓ 已复制！';
-            hint.style.display = 'inline';
-            hint.style.color = 'green';
-            setTimeout(function() { hint.style.display = 'none'; }, 2000);
-        }).catch(function() {
-            alert("复制失败，请手动复制。");
-        });
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(roomIdText).then(showCopySuccess).catch(function() {
+                fallbackCopy(roomIdText);
+            });
+        } else {
+            fallbackCopy(roomIdText);
+        }
     });
 
     // ===== 房主强制开始（增加前端状态检查，避免无效请求） =====
@@ -197,11 +220,17 @@
             document.getElementById('statusText').textContent = data.status;
             document.getElementById('playerCountText').textContent = data.players.length;
 
-            // 游戏已开始 → 跳转
-            if (data.status === 'PLAYING') {
+            // 游戏已开始或已结束 → 跳转
+            if (data.status === 'PLAYING' || data.status === 'FINISHED') {
                 document.getElementById('gameStarting').style.display = 'block';
                 window.location.href = '/game/' + roomId + '/' + playerId;
                 return;
+            }
+
+            // 动态同步房主“直接开始”按钮显隐（房主退房后顺位新房主立即生效）
+            var hostArea = document.getElementById('hostStartArea');
+            if (hostArea) {
+                hostArea.style.display = data.isHost ? 'block' : 'none';
             }
 
             // 更新玩家列表
@@ -209,7 +238,7 @@
             for (var i = 0; i < data.players.length; i++) {
                 var p = data.players[i];
                 listHtml += '<li>' + escapeHtml(p.name)
-                         + (p.id === playerId ? '（我）' : '')
+                         + (p.isMe ? '（我）' : '')
                          + (p.online === false ? '<span class="disconnected">(断线)</span>' : '')
                          + '</li>';
             }

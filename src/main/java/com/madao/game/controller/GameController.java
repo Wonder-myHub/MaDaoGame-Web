@@ -62,6 +62,8 @@ public class GameController {
 
     /** 最小玩家数 */
     private static final int MIN_PLAYER_COUNT = 2;
+    /** 最大玩家数（与前端表单一致） */
+    private static final int MAX_PLAYER_COUNT = 6;
     /** 玩家昵称最大长度 */
     private static final int MAX_NAME_LENGTH = 20;
     /** 聊天消息最大字符长度 */
@@ -102,8 +104,8 @@ public class GameController {
      */
     @PostMapping("/create")
     public String create(@RequestParam int count, @RequestParam String name, Model model) {
-        if (count < MIN_PLAYER_COUNT) {
-            model.addAttribute("error", "玩家数量至少为2人");
+        if (count < MIN_PLAYER_COUNT || count > MAX_PLAYER_COUNT) {
+            model.addAttribute("error", "玩家数量需在" + MIN_PLAYER_COUNT + "-" + MAX_PLAYER_COUNT + "人之间");
             return "index";                                  // 校验失败，回首页
         }
         String trimmedName = name.trim(); //去掉用户输入昵称首尾的空白字符（空格、制表符、换行等）。
@@ -157,18 +159,19 @@ public class GameController {
     @GetMapping("/lobby/{roomId}/{playerId}") //说明了用户身份playerId和目的地roomId(某房间的等待大厅)
     public String lobby(@PathVariable String roomId, @PathVariable String playerId, Model model) {
         GameRoom room = gameService.getRoom(roomId);
-        Player player = playerDao.findById(playerId);
+        Player player = room != null ? findPlayerInRoom(room, playerId) : null;
         if (room == null || player == null) {
             model.addAttribute("error", "房间或玩家不存在");
             return "index";
         }
 
-        // 更新最后活动时间（心跳机制，保持在线状态）
-        player.setLastActivity(new Timestamp(System.currentTimeMillis()));
-        playerDao.update(player);
+        // 更新最后活动时间（仅更新 last_activity，不覆写其他列）
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        player.setLastActivity(now);
+        playerDao.updateLastActivity(playerId, now);
 
-        // 如果游戏已经开始，跳转到游戏页面
-        if ("PLAYING".equals(room.getStatus())) {
+        // 如果游戏已经开始或结束，跳转到游戏页面
+        if ("PLAYING".equals(room.getStatus()) || "FINISHED".equals(room.getStatus())) {
             return "redirect:/game/" + roomId + "/" + playerId;
         }
         //向 Thymeleaf 模板传递数据
@@ -198,13 +201,18 @@ public class GameController {
         GameRoom room = gameService.getRoom(roomId);
         if (room == null) return "redirect:/";
 
-        // 查找当前玩家（可能已退出或死亡）
+        // 查找当前玩家；已离开或非本房成员直接回首页（不进入观战页）
         Player player = findPlayerInRoom(room, playerId);
+        if (player == null) return "redirect:/";
 
-        // 心跳更新
-        if (player != null) {
-            player.setLastActivity(new Timestamp(System.currentTimeMillis()));
-            playerDao.update(player);
+        // 心跳更新（仅更新 last_activity）
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        player.setLastActivity(now);
+        playerDao.updateLastActivity(playerId, now);
+
+        // 房间尚未开始 → 跳转回等待大厅
+        if ("WAITING".equals(room.getStatus())) {
+            return "redirect:/lobby/" + roomId + "/" + playerId;
         }
 
         model.addAttribute("roomId", roomId);
@@ -220,7 +228,7 @@ public class GameController {
         }
 
         // --- 状态2：玩家死亡 → 观战页 ---
-        if (player == null || !player.isAlive()) {
+        if (!player.isAlive()) {
             model.addAttribute("player", player);
             return "spectate";
         }
@@ -276,6 +284,8 @@ public class GameController {
     @PostMapping("/guess/{roomId}/{playerId}")
     public String guess(@PathVariable String roomId, @PathVariable String playerId,
                         @RequestParam String gesture) {
+        GameRoom room = gameService.getRoom(roomId);
+        if (room == null || findPlayerInRoom(room, playerId) == null) return "redirect:/";
         gameService.submitGuess(playerId, gesture);
         return "redirect:/game/" + roomId + "/" + playerId;
     }
@@ -292,15 +302,17 @@ public class GameController {
                          @RequestParam int actionType,
                          @RequestParam(required = false) String targetId,
                          @RequestParam(required = false) String city) {
+        GameRoom room = gameService.getRoom(roomId);
+        if (room == null || findPlayerInRoom(room, playerId) == null) return "redirect:/";
         gameService.executeAction(playerId, actionType, targetId, city);
         return "redirect:/game/" + roomId + "/" + playerId;
     }
 
     /**
-     * 玩家主动离开房间。
+     * 玩家主动离开房间（POST 防止 GET 预加载或误点触发退房）。
      * 从数据库中删除玩家记录，从内存中移除。
      */
-    @GetMapping("/leave/{roomId}/{playerId}")
+    @PostMapping("/leave/{roomId}/{playerId}")
     public String leave(@PathVariable String roomId, @PathVariable String playerId) {
         gameService.playerLeave(roomId, playerId);
         return "redirect:/";
@@ -308,21 +320,22 @@ public class GameController {
 
     /**
      * 发送聊天消息（传统表单方式）。
-     * 消息格式为 "昵称：内容"，仅非空消息被记录。
+     * 消息格式为 "昵称：内容"，仅允许本房成员发送非空消息。
      */
     @PostMapping("/chat/{roomId}/{playerId}")
     public String chat(@PathVariable String roomId, @PathVariable String playerId,
                        @RequestParam String message) {
-        Player player = playerDao.findById(playerId);
-        if (player != null && message != null && !message.trim().isEmpty()) {
-            GameRoom room = gameService.getRoom(roomId);
-            if (room != null) {
-                String msg = message.trim();
-                if (msg.length() > MAX_CHAT_LENGTH) msg = msg.substring(0, MAX_CHAT_LENGTH); // 截断超长消息
-                room.addChatMessage(player.getName() + "：" + msg);
-            }
+        GameRoom room = gameService.getRoom(roomId);
+        Player player = room != null ? findPlayerInRoom(room, playerId) : null;
+        if (room == null || player == null) return "redirect:/";
+        if (message != null && !message.trim().isEmpty()) {
+            String msg = message.trim();
+            if (msg.length() > MAX_CHAT_LENGTH) msg = msg.substring(0, MAX_CHAT_LENGTH); // 截断超长消息
+            room.addChatMessage(player.getName() + "：" + msg);
         }
-        return "redirect:/game/" + roomId + "/" + playerId;
+        return "WAITING".equals(room.getStatus())
+                ? "redirect:/lobby/" + roomId + "/" + playerId
+                : "redirect:/game/" + roomId + "/" + playerId;
     }
 
     // ==================================================================================
@@ -362,12 +375,12 @@ public class GameController {
         GameRoom room = gameService.getRoom(roomId);
         if (room == null) return Collections.emptyMap();
 
-        // 心跳更新
+        // 心跳更新：仅允许房间内真实成员读取状态，防止外部嗅探；且仅更新 last_activity 列
         Player player = findPlayerInRoom(room, playerId);
-        if (player != null) {
-            player.setLastActivity(new Timestamp(System.currentTimeMillis()));
-            playerDao.update(player);
-        }
+        if (player == null) return Collections.emptyMap();
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        player.setLastActivity(now);
+        playerDao.updateLastActivity(playerId, now);
 
         // ---------- 房间基本信息 ----------
         Map<String, Object> result = new HashMap<>();
@@ -382,7 +395,8 @@ public class GameController {
         //拿到房间里的所有玩家 List<Player>，开启流式处理，把每个 Player 对象转成一个 Map，填充 pm 的各个字段，返回组装好的 Map
         List<Map<String, Object>> playersJson = room.getPlayers().stream().map(p -> {
             Map<String, Object> pm = new HashMap<>();
-            pm.put("id", p.getId());
+            // 不再下发其他玩家的私有 UUID，仅标识是否为当前请求者本人
+            pm.put("isMe", p.getId().equals(playerId));
             pm.put("name", p.getName());
             pm.put("hp", p.getHp());
             pm.put("steps", p.getSteps());
@@ -418,6 +432,8 @@ public class GameController {
             result.put("currentPlayerKnife", player.isKnife());
             result.put("currentPlayerBuff", player.isBuff());
             result.put("isCurrentActionPlayer", room.isCurrentPlayer(playerId)); // 是否轮到行动
+            List<Player> roomPlayers = room.getPlayers();
+            result.put("isHost", !roomPlayers.isEmpty() && roomPlayers.get(0).getId().equals(playerId));
         } else {
             result.put("currentPlayerAlive", false);       // 玩家不在房间 → 视为死亡
         }
@@ -449,7 +465,8 @@ public class GameController {
                     .collect(Collectors.toList());
             result.put("targets", targets.stream().map(t -> {
                 Map<String, Object> tm = new HashMap<>();
-                tm.put("id", t.getId());
+                // 目标选择使用房间内唯一昵称而非私有 UUID，避免泄露他人身份凭证
+                tm.put("id", t.getName());
                 tm.put("name", t.getName());
                 tm.put("hp", t.getHp());
                 return tm;
@@ -472,6 +489,8 @@ public class GameController {
     public Map<String, Object> apiGuess(@PathVariable String roomId,
                                         @PathVariable String playerId,
                                         @RequestParam String gesture) {
+        GameRoom room = gameService.getRoom(roomId);
+        if (room == null || findPlayerInRoom(room, playerId) == null) return Collections.emptyMap();
         gameService.submitGuess(playerId, gesture);
         return apiGetRoomState(roomId, playerId);            // 复用状态查询
     }
@@ -486,6 +505,8 @@ public class GameController {
                                          @RequestParam int actionType,
                                          @RequestParam(required = false) String targetId,
                                          @RequestParam(required = false) String city) {
+        GameRoom room = gameService.getRoom(roomId);
+        if (room == null || findPlayerInRoom(room, playerId) == null) return Collections.emptyMap();
         String msg = gameService.executeAction(playerId, actionType, targetId, city);
         Map<String, Object> result = apiGetRoomState(roomId, playerId);
         result.put("actionMessage", msg);                    // 操作结果（成功/失败原因）
@@ -493,24 +514,22 @@ public class GameController {
     }
 
     /**
-     * AJAX 聊天 —— 返回更新后的聊天消息列表。
+     * AJAX 聊天 —— 仅允许本房成员发送，返回更新后的聊天消息列表。
      */
     @PostMapping("/api/chat/{roomId}/{playerId}")
     @ResponseBody
     public List<String> apiChat(@PathVariable String roomId,
                                 @PathVariable String playerId,
                                 @RequestParam String message) {
-        Player player = playerDao.findById(playerId);
-        if (player != null && message != null && !message.trim().isEmpty()) {
-            GameRoom room = gameService.getRoom(roomId);
-            if (room != null) {
-                String msg = message.trim();
-                if (msg.length() > MAX_CHAT_LENGTH) msg = msg.substring(0, MAX_CHAT_LENGTH); // 截断超长消息
-                room.addChatMessage(player.getName() + "：" + msg);
-            }
-        }
         GameRoom room = gameService.getRoom(roomId);
-        return room != null ? room.getChatMessages() : Collections.emptyList(); // 返回完整聊天历史
+        Player player = room != null ? findPlayerInRoom(room, playerId) : null;
+        if (room == null || player == null) return Collections.emptyList();
+        if (message != null && !message.trim().isEmpty()) {
+            String msg = message.trim();
+            if (msg.length() > MAX_CHAT_LENGTH) msg = msg.substring(0, MAX_CHAT_LENGTH); // 截断超长消息
+            room.addChatMessage(player.getName() + "：" + msg);
+        }
+        return room.getChatMessages(); // 返回完整聊天历史
     }
 
     /**

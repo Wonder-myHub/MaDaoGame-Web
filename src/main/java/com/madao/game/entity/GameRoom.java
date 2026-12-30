@@ -54,10 +54,13 @@ public class GameRoom {
     private List<Player> players = new CopyOnWriteArrayList<>();
 
     /** 行动队列：本回合有步数的玩家ID列表，已随机打乱顺序 */
-    private List<String> actionQueue = Collections.synchronizedList(new ArrayList<>());
+    private List<String> actionQueue = new ArrayList<>();
+
+    /** 行动队列与指针的同步锁，防止轮询读与行动写并发越界 */
+    private final Object actionQueueLock = new Object();
 
     /** 行动队列当前指针：指向正在行动的玩家在 actionQueue 中的索引 */
-    private int currentActionIndex = 0;
+    private volatile int currentActionIndex = 0;
 
     /** 行动日志列表，最多保留50条，记录每回合所有玩家操作（CopyOnWriteArrayList 保证并发读安全） */
     private List<String> actionLogs = new CopyOnWriteArrayList<>();
@@ -103,9 +106,11 @@ public class GameRoom {
      * 当日志数量超过 MAX_LOG_SIZE 时，自动删除最旧的一条。
      */
     private void addLogInternal(String log) {
-        actionLogs.add(LocalTime.now().format(TIME_FMT) + " " + log);
-        if (actionLogs.size() > MAX_LOG_SIZE) {
-            actionLogs.remove(0);
+        synchronized (actionLogs) {
+            actionLogs.add(LocalTime.now().format(TIME_FMT) + " " + log);
+            while (actionLogs.size() > MAX_LOG_SIZE) {
+                actionLogs.remove(0);
+            }
         }
     }
 
@@ -121,8 +126,10 @@ public class GameRoom {
      * 添加一条聊天消息，自动追加 HH:mm:ss 时间前缀，超过 MAX_LOG_SIZE 条时自动删除最旧的一条。
      */
     public void addChatMessage(String msg) {
-        chatMessages.add(LocalTime.now().format(TIME_FMT) + " " + msg);
-        if (chatMessages.size() > MAX_LOG_SIZE) chatMessages.remove(0);
+        synchronized (chatMessages) {
+            chatMessages.add(LocalTime.now().format(TIME_FMT) + " " + msg);
+            while (chatMessages.size() > MAX_LOG_SIZE) chatMessages.remove(0);
+        }
     }
 
     // ==================================================================================
@@ -147,19 +154,43 @@ public class GameRoom {
      * @return true=轮到该玩家行动
      */
     public boolean isCurrentPlayer(String playerId) {
-        if (actionQueue.isEmpty()) return false;                // 行动队列为空，无人可行动
-        return actionQueue.get(currentActionIndex).equals(playerId);
+        synchronized (actionQueueLock) {
+            if (actionQueue.isEmpty() || currentActionIndex >= actionQueue.size()) return false;
+            return actionQueue.get(currentActionIndex).equals(playerId);
+        }
     }
 
     /**
-     * 轮到下一个玩家行动。
-     * 如果当前玩家是队列最后一位，则清空队列（本回合行动阶段结束）。
+     * 轮到下一个存活且仍有步数的玩家行动。
+     * 自动跳过已在队列中出局或无步数的玩家；若无剩余可行动玩家，则清空队列（本回合行动阶段结束）。
      */
     public void nextPlayer() {
-        if (currentActionIndex < actionQueue.size() - 1) {
-            currentActionIndex++;           // 还有玩家未行动，指针后移
-        } else {
-            actionQueue.clear();            // 所有玩家已行动完毕，清空队列
+        synchronized (actionQueueLock) {
+            while (currentActionIndex < actionQueue.size() - 1) {
+                currentActionIndex++;           // 指针后移，跳过已死亡或无步数的玩家
+                String nextId = actionQueue.get(currentActionIndex);
+                for (Player p : players) {
+                    if (p.getId().equals(nextId) && p.isAlive() && p.getSteps() > 0) {
+                        return;
+                    }
+                }
+            }
+            actionQueue.clear();                // 所有剩余存活玩家已行动完毕，清空队列
+            currentActionIndex = 0;
+        }
+    }
+
+    /** 原子判断行动队列是否为空 */
+    public boolean isActionQueueEmpty() {
+        synchronized (actionQueueLock) {
+            return actionQueue.isEmpty();
+        }
+    }
+
+    /** 原子清空行动队列并重置指针 */
+    public void clearActionQueue() {
+        synchronized (actionQueueLock) {
+            actionQueue.clear();
             currentActionIndex = 0;
         }
     }
@@ -181,8 +212,11 @@ public class GameRoom {
      * @return 当前行动玩家名称，队列为空时返回 null
      */
     public String getCurrentActionPlayerName() {
-        if (actionQueue.isEmpty()) return null;
-        String pid = actionQueue.get(currentActionIndex);       // 获取当前行动者ID
+        String pid;
+        synchronized (actionQueueLock) {
+            if (actionQueue.isEmpty() || currentActionIndex >= actionQueue.size()) return null;
+            pid = actionQueue.get(currentActionIndex);       // 获取当前行动者ID
+        }
         for (Player p : players) {
             if (p.getId().equals(pid)) return p.getName();
         }
@@ -194,8 +228,11 @@ public class GameRoom {
      * @return 剩余步数，队列为空时返回 0
      */
     public int getCurrentActionPlayerSteps() {
-        if (actionQueue.isEmpty()) return 0;
-        String pid = actionQueue.get(currentActionIndex);
+        String pid;
+        synchronized (actionQueueLock) {
+            if (actionQueue.isEmpty() || currentActionIndex >= actionQueue.size()) return 0;
+            pid = actionQueue.get(currentActionIndex);
+        }
         for (Player p : players) {
             if (p.getId().equals(pid)) return p.getSteps();
         }
@@ -247,15 +284,28 @@ public class GameRoom {
                 ? players : new CopyOnWriteArrayList<>(players);
     }
 
-    /** @return 本回合行动队列（玩家ID列表，已随机打乱） */
-    public List<String> getActionQueue() { return actionQueue; }
-    /** @param actionQueue 设置行动队列 */
-    public void setActionQueue(List<String> actionQueue) { this.actionQueue = actionQueue; }
+    /** @return 本回合行动队列副本 */
+    public List<String> getActionQueue() {
+        synchronized (actionQueueLock) {
+            return new ArrayList<>(actionQueue);
+        }
+    }
+    /** @param actionQueue 设置行动队列并重置指针 */
+    public void setActionQueue(List<String> actionQueue) {
+        synchronized (actionQueueLock) {
+            this.actionQueue = new ArrayList<>(actionQueue);
+            this.currentActionIndex = 0;
+        }
+    }
 
     /** @return 行动队列当前指针 */
     public int getCurrentActionIndex() { return currentActionIndex; }
     /** @param currentActionIndex 设置行动队列指针 */
-    public void setCurrentActionIndex(int currentActionIndex) { this.currentActionIndex = currentActionIndex; }
+    public void setCurrentActionIndex(int currentActionIndex) {
+        synchronized (actionQueueLock) {
+            this.currentActionIndex = currentActionIndex;
+        }
+    }
 
     /** @return 已记录断线日志的玩家ID集合 */
     public Set<String> getDisconnectedLogged() { return disconnectedLogged; }

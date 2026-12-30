@@ -26,8 +26,8 @@
     </parent>
 
     <properties>
-        <!-- Java 25 编译目标版本（与 JDK 25.0.3 运行时匹配） -->
-        <java.version>25</java.version>
+        <!-- Java 17 编译目标版本（兼容 JDK 17 / 21 / 25） -->
+        <java.version>17</java.version>
     </properties>
 
     <dependencies>

@@ -156,6 +156,21 @@ public class PlayerDao {
     }
 
     /**
+     * 仅更新玩家最后活动时间（心跳专用），避免并发全字段写回覆盖 HP/位置等状态。
+     */
+    public void updateLastActivity(String playerId, Timestamp lastActivity) {
+        String sql = "UPDATE player SET last_activity=? WHERE id=?";
+        try (Connection conn = DBUtil.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setTimestamp(1, lastActivity != null ? lastActivity : new Timestamp(System.currentTimeMillis()));
+            ps.setString(2, playerId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new DatabaseException("更新玩家活动时间失败", e);
+        }
+    }
+
+    /**
      * 根据房间ID删除该房间所有玩家记录。
      * 通常在清理房间时调用。
      * @param roomId 房间UUID

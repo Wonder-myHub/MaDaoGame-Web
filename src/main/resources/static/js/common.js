@@ -112,7 +112,7 @@ function updatePlayers(players) {
     var html = '';
     for (var i = 0; i < players.length; i++) {
         var p = players[i];
-        var isMe = p.id === playerId;
+        var isMe = p.isMe === true;
         var deadClass = p.hp <= 0 ? ' dead' : '';
         var currentClass = isMe ? ' current' : '';
 

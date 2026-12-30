@@ -63,8 +63,8 @@
         .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
         .exit-btn { padding: 8px 16px; background: #e74c3c; color: white; border: none; border-radius: 4px; text-decoration: none; font-size: 14px; }
         .exit-btn:hover { background: #c0392b; }
-        /* spectate 页面规则容器在 .top-bar 内，使用 relative 定位 */
-        .rules-container { position: relative; }
+        /* spectate 页面规则容器在 .top-bar 内，使用 relative 定位并重置 fixed 的 top/right 偏移 */
+        .rules-container { position: relative; top: auto; right: auto; }
     </style>
 </head>
 <body class="dark-theme">
@@ -82,7 +82,9 @@
         渲染后如: /leave/a1b2c3d4.../e5f6g7h8...
       效果: 从房间中移除该玩家，跳转回首页 /
     -->
-    <a th:href="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" class="exit-btn">退出观战</a>
+    <form th:action="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" method="post" style="display:inline;">
+        <button type="submit" class="exit-btn" style="cursor:pointer;">退出观战</button>
+    </form>
 
     <!--
       ===== 规则弹窗（引用公共 Thymeleaf 片段） =====

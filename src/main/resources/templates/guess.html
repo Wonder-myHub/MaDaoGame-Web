@@ -94,6 +94,11 @@
     </form>
 </div>
 
+<form th:action="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" method="post"
+      onsubmit="return confirm('确定离开当前房间吗？')" style="margin-top: 15px;">
+    <button type="submit" style="padding: 8px 16px; background: #e74c3c; color: white; border: none; border-radius: 4px; cursor: pointer;">离开房间</button>
+</form>
+
 <!-- ========== 核心交互脚本 ========== -->
 <script th:inline="javascript" src="/js/common.js"></script>
 <script th:inline="javascript">

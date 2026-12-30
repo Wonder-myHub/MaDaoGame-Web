@@ -66,6 +66,7 @@
     - GUESS阶段 → 列出未出拳玩家名单
     - ACTION阶段 → 显示当前行动玩家名 + 剩余步数
 -->
+<h3>第 <span id="roundNumber" th:text="${room.round}">1</span> 回合</h3>
 <h2 id="waitMessage">等待中...</h2>
 <div class="wait-detail" id="waitDetail"></div>
 
@@ -115,6 +116,11 @@
     </form>
 </div>
 
+<form th:action="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" method="post"
+      onsubmit="return confirm('确定离开当前房间吗？')" style="margin-top: 15px;">
+    <button type="submit" style="padding: 8px 16px; background: #e74c3c; color: white; border: none; border-radius: 4px; cursor: pointer;">离开房间</button>
+</form>
+
 <!--
   ==================== JavaScript: 核心逻辑 ====================
   
@@ -141,6 +147,10 @@
             return false;
         },
         onUpdate: function(data) {
+            if (data.round) {
+                var rn = document.getElementById('roundNumber');
+                if (rn) rn.textContent = data.round;
+            }
             if (data.phase === 'GUESS') {
                 document.getElementById('waitMessage').textContent = '等待其他玩家猜拳...';
                 var detailDiv = document.getElementById('waitDetail');
