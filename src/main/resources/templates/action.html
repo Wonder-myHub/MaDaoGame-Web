@@ -99,7 +99,8 @@
   包含: 行动按钮组 → 目标选择区 → 城市选择区 → 最终确认按钮
 -->
 <div id="actionArea" style="display: none;">
-    <h3>请选择你要执行的操作：</h3>
+    <h3>第 <span id="roundNumber" th:text="${room.round}">1</span> 回合 — 请选择你要执行的操作：</h3>
+    <div id="actionError" style="color: #e74c3c; font-weight: bold; margin: 8px 0;"></div>
 
     <!--
       id="actionButtons" — 行动按钮容器
@@ -225,6 +226,11 @@
     </form>
 </div>
 
+<form th:action="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" method="post"
+      onsubmit="return confirm('确定离开当前房间吗？')" style="margin-top: 15px;">
+    <button type="submit" style="padding: 8px 16px; background: #e74c3c; color: white; border: none; border-radius: 4px; cursor: pointer;">离开房间</button>
+</form>
+
 <!--
   ===================================================================
   页面交互脚本（Thymeleaf 内联模式）
@@ -239,6 +245,7 @@
     var currentData = null;
     var lastActionData = null;    // 缓存上次 showActionUI 的数据，用于比较避免无意义 DOM 重建
     var pendingAction = { type: null, targetId: '', city: '' };
+    var actionSubmitting = false; // 防止双击重复提交消耗多余步数
 
     // ========== 游戏逻辑 ==========
 
@@ -313,6 +320,10 @@
             if (!data.status) { window.location.href = '/'; return; }
 
             currentData = data;
+            if (data.round) {
+                var rn = document.getElementById('roundNumber');
+                if (rn) rn.textContent = data.round;
+            }
 
             // 更新三个 UI 面板
             updatePlayers(data.players);   // 参数: data.players — Array<Player>
@@ -362,11 +373,12 @@
         document.getElementById('actionArea').style.display = 'block';
         document.getElementById('waitMessage').style.display = 'none';
 
-        // 序列化当前轮询数据用于与上次比较
+        // 序列化当前轮询数据用于与上次比较（必须包含 currentPlayerLocation，避免城内→城外后闭包过期）
         var actionKey = JSON.stringify(data.availableActions || []);
         var targetsKey = JSON.stringify(data.targets || []);
         var citiesKey = JSON.stringify(data.cities || []);
-        var currentKey = actionKey + '|' + targetsKey + '|' + citiesKey;
+        var locKey = data.currentPlayerLocation || '';
+        var currentKey = actionKey + '|' + targetsKey + '|' + citiesKey + '|' + locKey;
 
         // 数据无变化 → 跳过 DOM 重建，只恢复暂存的选择状态
         if (lastActionData === currentKey) {
@@ -392,8 +404,8 @@
                 // 使用 IIFE（立即执行函数）闭包捕获当前的 act.actionType
                 // 避免循环中闭包引用问题：所有按钮回调都引用最后一个 act
                 btn.addEventListener('click', (function(type) {
-                    // @param type: int — 闭包捕获的 actionType 值
-                    return function() { selectAction(type, data); };
+                    // 始终读取最新的 currentData，避免闭包持有旧位置
+                    return function() { selectAction(type, currentData); };
                 })(act.actionType));
                 buttonsContainer.appendChild(btn);
             }
@@ -458,8 +470,11 @@
         if (!pendingAction.type) return;
         var type = pendingAction.type;  // type: int — 暂存的 actionType
 
-        // 设置隐藏域的值
+        // 设置隐藏域的值并恢复按钮高亮
         document.getElementById('actionTypeInput').value = type;
+        document.querySelectorAll('#actionButtons .action-btn').forEach(function(b) {
+            b.classList.toggle('active', b.getAttribute('data-action') === String(type));
+        });
 
         // 需要目标玩家的操作: 4=踢, 5=刺, 7=撵进去
         if (type === 4 || type === 5 || type === 7) {
@@ -504,7 +519,7 @@
         document.getElementById('waitMessage').style.display = 'block';
         var detailDiv = document.getElementById('waitDetail');
         if (data.currentActionPlayer) {
-            var detail = '<p>正在等待 <strong>' + data.currentActionPlayer + '</strong> 行动';
+            var detail = '<p>正在等待 <strong>' + escapeHtml(data.currentActionPlayer) + '</strong> 行动';
             // currentActionSteps > 0 时显示剩余步数
             if (data.currentActionSteps > 0) detail += '（剩余 ' + data.currentActionSteps + ' 步）</p>';
             else detail += '</p>';
@@ -530,6 +545,16 @@
      *   data.currentPlayerLocation: String — 当前玩家位置 ("city-N" 或 "outside")
      */
     function selectAction(actionType, data) {
+        if (actionSubmitting) return;
+        data = currentData || data;
+
+        // 清除上次错误提示，并高亮当前选中的行动按钮
+        var errDiv = document.getElementById('actionError');
+        if (errDiv) errDiv.textContent = '';
+        document.querySelectorAll('#actionButtons .action-btn').forEach(function(b) {
+            b.classList.toggle('active', b.getAttribute('data-action') === String(actionType));
+        });
+
         // 设置隐藏域值
         document.getElementById('actionTypeInput').value = actionType;
 
@@ -588,23 +613,47 @@
      * 副作用: 清空 pendingAction.type，调用 fetchState() 刷新页面
      */
     async function submitAction() {
+        if (actionSubmitting) return;
         var actionType = document.getElementById('actionTypeInput').value;
         if (!actionType) return;  // 未选择操作类型，不提交
 
-        // 构建 FormData
+        actionSubmitting = true;
+        var finalBtn = document.getElementById('finalSubmit');
+        var actionBtns = document.querySelectorAll('#actionButtons .action-btn');
+        actionBtns.forEach(function(b) { b.disabled = true; });
+        if (finalBtn) finalBtn.disabled = true;
+
+        // 构建 FormData（仅在对应区域可见时附带参数）
         var formData = new FormData();
         formData.append('actionType', actionType);       // int — 行动类型
-        var targetId = document.getElementById('targetSelect').value;
-        var city = document.getElementById('citySelect').value;
-        if (targetId) formData.append('targetId', targetId);  // String — 目标玩家 UUID
+        var targetId = document.getElementById('targetSection').style.display === 'block'
+                ? document.getElementById('targetSelect').value : '';
+        var city = document.getElementById('citySection').style.display === 'block'
+                ? document.getElementById('citySelect').value : '';
+        if (targetId) formData.append('targetId', targetId);  // String — 目标玩家昵称
         if (city) formData.append('city', city);               // String — 目标城市名
 
         try {
-            // POST 提交行动
-            await fetch('/api/action/' + roomId + '/' + playerId, { method: 'POST', body: formData });
+            // POST 提交行动并展示后端返回的失败原因
+            var res = await fetch('/api/action/' + roomId + '/' + playerId, { method: 'POST', body: formData });
+            var data = res.ok ? await res.json() : null;
+            var errDiv = document.getElementById('actionError');
+            if (data && data.actionMessage && data.actionMessage !== '操作成功') {
+                if (errDiv) errDiv.textContent = data.actionMessage;
+            } else if (errDiv) {
+                errDiv.textContent = '';
+            }
             pendingAction.type = null;  // 清空暂存状态
-            fetchState();               // 立即刷新页面状态
-        } catch (e) { console.error(e); }
+            await fetchState();         // 立即刷新页面状态
+        } catch (e) {
+            console.error(e);
+            var errEl = document.getElementById('actionError');
+            if (errEl) errEl.textContent = '请求失败，请稍后重试';
+        } finally {
+            actionSubmitting = false;
+            document.querySelectorAll('#actionButtons .action-btn').forEach(function(b) { b.disabled = false; });
+            if (finalBtn) finalBtn.disabled = false;
+        }
     }
 
     /*

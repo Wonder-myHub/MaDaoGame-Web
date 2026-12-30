@@ -95,8 +95,8 @@
         .players-container { justify-content: center; padding: 15px; }
         .log-box { margin: 30px auto; max-width: 700px; text-align: left; position: relative; z-index: 1; }
         .chat-box { margin: 20px auto; max-width: 700px; text-align: left; position: relative; z-index: 1; }
-        a { display: inline-block; margin-top: 20px; padding: 12px 30px; background: #ffd700; color: #1a1a2e; text-decoration: none; border-radius: 50px; font-weight: bold; font-size: 16px; position: relative; z-index: 1; transition: 0.3s; }
-        a:hover { background: #ffed4a; transform: scale(1.05); }
+        .leave-btn { display: inline-block; margin-top: 20px; padding: 12px 30px; background: #ffd700; color: #1a1a2e; border: none; border-radius: 50px; font-weight: bold; font-size: 16px; position: relative; z-index: 1; transition: 0.3s; cursor: pointer; }
+        .leave-btn:hover { background: #ffed4a; transform: scale(1.05); }
     </style>
 </head>
 <body class="dark-theme">
@@ -184,7 +184,9 @@
   效果: 从房间中移除该玩家，跳转回首页 /
   样式: 金色胶囊按钮，悬停时放大 5% + 变亮
 -->
-<a th:href="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" id="leaveLink">返回首页</a>
+<form th:action="@{/leave/{roomId}/{playerId}(roomId=${roomId}, playerId=${playerId})}" method="post" style="display:inline;">
+    <button type="submit" id="leaveLink" class="leave-btn">返回首页</button>
+</form>
 
 <!--
   ===================================================================
@@ -223,7 +225,7 @@
 
     var fetchState = createRoomPoller({
         onUpdate: function(data) {
-            if (data.winner) { document.getElementById('winnerName').textContent = '胜利者：' + escapeHtml(data.winner); }
+            if (data.winner) { document.getElementById('winnerName').textContent = '胜利者：' + data.winner; }
         }
     });
 
